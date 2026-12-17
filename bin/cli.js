@@ -276,7 +276,7 @@ if (args[0] === 'associations' && args[1] === 'pull') {
     for (const f of files) {
       const existing = readAssociationBundle(f);
       try {
-        const bundle = keepLocalNames(await fetchAssociationBundle(existing.from, existing.to, env), existing);
+        const bundle = keepLocalNames(await fetchAssociationBundle(existing.from, existing.to, env, existing), existing);
         writeAssociationBundle(f, bundle);
         console.log(`Pulled ${existing.from}-${existing.to} -> ${f}`);
       } catch (err) {
@@ -295,7 +295,7 @@ if (args[0] === 'associations' && args[1] === 'pull') {
 
   const filePath = associationFilePath(from, to, dir);
   const existing = fs.existsSync(filePath) ? readAssociationBundle(filePath) : null;
-  const bundle = keepLocalNames(await fetchAssociationBundle(from, to, env), existing);
+  const bundle = keepLocalNames(await fetchAssociationBundle(from, to, env, existing), existing);
   writeAssociationBundle(filePath, bundle);
   console.log(`Pulled ${from}-${to} -> ${filePath}`);
   process.exit(0);
@@ -313,7 +313,7 @@ if (args[0] === 'associations' && args[1] === 'diff') {
 
   async function diffAssociationOne(filePath) {
     const local = readAssociationBundle(filePath);
-    const remote = await fetchAssociationBundle(local.from, local.to, env);
+    const remote = await fetchAssociationBundle(local.from, local.to, env, local);
     const diff = diffAssociationBundle(local, remote);
     const differs = hasAssociationDifferences(diff);
     console.log(formatAssociationDiff(diff, `${filePath} vs remote (env: ${currentEnvName})`));
