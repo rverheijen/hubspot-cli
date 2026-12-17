@@ -13,7 +13,7 @@ import { pushObject } from '../lib/push.js';
 import {
   fetchAssociationBundle, readAssociationBundle, writeAssociationBundle,
   diffAssociationBundle, hasAssociationDifferences, formatAssociationDiff,
-  pushAssociationBundle, listLocalAssociationFiles, associationFilePath,
+  pushAssociationBundle, listLocalAssociationFiles, associationFilePath, keepLocalNames,
 } from '../lib/associations.js';
 import { fetchObjectValidations, fetchPropertyValidations, fetchValidationRule, setValidationRule } from '../lib/validations.js';
 
@@ -34,7 +34,7 @@ const ADDED_COMMANDS = [
   '                              Sync/rollup/calculation properties (syncConfig/rollupConfig/calculationFormula) go through HubSpot\'s 2027-03-beta schemas API',
   'associations pull --from <type> --to <type> / --all   Save custom labels + limits to hubspot/associations/',
   'associations diff <file> / --all   Compare a local association bundle against remote',
-  'associations push <file>   Create missing labels and apply limits for one from->to pair',
+  'associations push <file> [--dry-run]   Create missing labels (explicit name, paired inverseLabel), update inverseLabel, apply limits for one from->to pair',
   'properties validations list --type <object> [--name <property>]   List validation rules (object-wide or one property)',
   'properties validations get --type <object> --name <property> --rule-type <TYPE>   Show one validation rule',
   'properties validations set --type <object> --name <property> --rule-type <TYPE> --args <v> [--args <v> ...]   Create/replace one validation rule',
@@ -276,7 +276,7 @@ if (args[0] === 'associations' && args[1] === 'pull') {
     for (const f of files) {
       const existing = readAssociationBundle(f);
       try {
-        const bundle = await fetchAssociationBundle(existing.from, existing.to, env);
+        const bundle = keepLocalNames(await fetchAssociationBundle(existing.from, existing.to, env), existing);
         writeAssociationBundle(f, bundle);
         console.log(`Pulled ${existing.from}-${existing.to} -> ${f}`);
       } catch (err) {
@@ -293,8 +293,9 @@ if (args[0] === 'associations' && args[1] === 'pull') {
     process.exit(1);
   }
 
-  const bundle = await fetchAssociationBundle(from, to, env);
   const filePath = associationFilePath(from, to, dir);
+  const existing = fs.existsSync(filePath) ? readAssociationBundle(filePath) : null;
+  const bundle = keepLocalNames(await fetchAssociationBundle(from, to, env), existing);
   writeAssociationBundle(filePath, bundle);
   console.log(`Pulled ${from}-${to} -> ${filePath}`);
   process.exit(0);
@@ -335,15 +336,16 @@ if (args[0] === 'associations' && args[1] === 'diff') {
 
 // associations push <file>
 if (args[0] === 'associations' && args[1] === 'push') {
-  const file = args[2] && !args[2].startsWith('--') ? args[2] : null;
+  const file = args.slice(2).find((a) => !a.startsWith('--')) ?? null;
+  const dryRun = args.includes('--dry-run');
 
   if (!file) {
-    console.error('Usage: hubspot-cli associations push <file>');
+    console.error('Usage: hubspot-cli associations push <file> [--dry-run]');
     process.exit(1);
   }
 
   try {
-    const { messages } = await pushAssociationBundle(file, { env });
+    const { messages } = await pushAssociationBundle(file, { env, dryRun });
     console.log(file);
     for (const m of messages) console.log(`  ${m}`);
     process.exit(0);

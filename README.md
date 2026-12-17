@@ -346,7 +346,7 @@ sales_pipeline.json vs remote (env: production)
 
 `hubspot/associations/<from>-<to>.json` holds custom labels and limit configs for one object-type pair. `push` resolves each label's `typeId` **live** rather than trusting a value in the file — `typeId` is assigned per portal, not stable across environments (see [issue #1](https://github.com/rverheijen/hubspot-cli/issues/1) for the concrete case that surfaced this).
 
-These commands are implemented directly against the raw API in `lib/associations.js`, not by shelling out to the official `hubspot associations labels-create`/`limits-create`/`limits-update` subcommands for every step. Confirmed live: `limits-create`/`limits-update`'s own local input validator only accepts the shape their `--help` text documents (`{associationTypeId, maxToObjectCount}`), but the real API only accepts a different shape (`{category, typeId, maxToObjectIds}`) - the CLI only accepts the shape the API rejects, and rejects the shape the API accepts, so no input makes those two subcommands work at all (see [issue #17](https://github.com/rverheijen/hubspot-cli/issues/17)). Limits are applied via the real endpoint directly instead (`POST /crm/associations/v4/definitions/configurations/{from}/{to}/batch/create` or `.../batch/update`, found in the official SDK's own compiled request code since the SDK's `Client` class doesn't expose this API group through its usual `crm.associations.v4.*` path). `labels-list`/`labels-create`/`labels-delete` work fine through the CLI and are used as-is.
+These commands are implemented directly against the raw API in `lib/associations.js`, not by shelling out to the official `hubspot associations labels-create`/`limits-create`/`limits-update` subcommands for every step. Confirmed live: `limits-create`/`limits-update`'s own local input validator only accepts the shape their `--help` text documents (`{associationTypeId, maxToObjectCount}`), but the real API only accepts a different shape (`{category, typeId, maxToObjectIds}`) - the CLI only accepts the shape the API rejects, and rejects the shape the API accepts, so no input makes those two subcommands work at all (see [issue #17](https://github.com/rverheijen/hubspot-cli/issues/17)). Limits are applied via the real endpoint directly instead (`POST /crm/associations/v4/definitions/configurations/{from}/{to}/batch/create` or `.../batch/update`, found in the official SDK's own compiled request code since the SDK's `Client` class doesn't expose this API group through its usual `crm.associations.v4.*` path). `labels-list` and `labels-delete` work fine through the CLI and are used as-is. Labels are created and updated through the raw v4 labels API (`POST`/`PUT /crm/v4/associations/{from}/{to}/labels`) instead of `labels-create`, which only takes `--label` and so can't set an explicit `name` or an `inverseLabel` (issues #21 and #24).
 
 ### `associations pull --from <type> --to <type>` / `--all`
 
@@ -361,6 +361,7 @@ hubspot-cli associations pull --all   # re-pulls every pair already present in h
 
 ```bash
 hubspot-cli associations push hubspot/associations/contacts-companies.json --env production
+hubspot-cli associations push hubspot/associations/contacts-companies.json --dry-run   # print each label/limit request, send nothing
 ```
 
 Config shape:
@@ -393,7 +394,18 @@ A pulled bundle only includes `limits.typeId` when the type's label is actually 
 
 `from`/`to` in the bundle itself can stay as plain type names either way (`"holdings"`, `"accounts"`) - resolved to numeric `objectTypeId`s internally before the raw limits API call, since that endpoint can't resolve a brand-new custom object's plain name reliably (confirmed live: failed by name minutes after creation, while `schemas get` by then already resolved the same name fine - a third cache/index with its own propagation lag, on top of the two issue #3 already tracks).
 
-`name` on a label is derived (upper-cased, non-alphanumeric runs collapsed to `_`) rather than something the API returns - confirmed live, `labels-list` only returns `{typeId, label, category, fromObjectTypeId, toObjectTypeId}`, no `name` field at all; `name` only exists because `labels-create` auto-derives it from `label` the same way, confirmed in issue #1.
+**`name`** is a label's internal name. The API never returns it (`labels-list` only gives `{typeId, label, category, fromObjectTypeId, toObjectTypeId}`), so `pull` derives it from the label text (upper-cased, non-alphanumeric runs collapsed to `_`), but keeps the `name` already in the local file for the same label. `push` sends the bundle's `name` when creating a label, or the derived one when there is none.
+
+A `name` must be unique **per source object across all its destinations**, not just per pair (issue #24, confirmed live twice): an `OWNER` label from `contacts` to one object blocks another `OWNER` from `contacts` to any other object. The visible label text may repeat; only the `name` can't. `push` explains this when HubSpot rejects a name (`Association definition named X already exists`): set an explicit, unique `name` on that `labels[]` entry, e.g. `<SOURCE>_<LABEL>_<TARGET>` like `ACCOUNT_OWNER_COMPANY`, keeping the same `label`.
+
+**`inverseLabel`** makes a paired label: different text in each direction, e.g. "Primary Contact Person" on the Account side and "Account with Primary Contact" on the Contact side. Without it a label is symmetric (same text both ways).
+
+```json
+{ "label": "Primary Contact Person", "name": "PRIMARY_CONTACT_PERSON", "inverseLabel": "Account with Primary Contact" }
+```
+
+- `push` creates a new paired label with both texts, and changes the `inverseLabel` of an existing one with a `PUT` that always sends both texts. Confirmed live: a `PUT` without `inverseLabel` silently resets the reverse direction to the forward text (issue #21), so this tool never sends one without it. An entry without an `inverseLabel` key is "no opinion" and is never updated. Turning a paired label back into a symmetric one isn't supported; do that in HubSpot.
+- `pull`/`diff` read the reverse text back. The API doesn't link the two directions of a label, so it's derived: HubSpot creates them as adjacent typeIds (T and T+1, confirmed on two portals), and a label is symmetric when the other direction has the same text next to it, paired when the neighbour's text only exists in the reverse direction. If that can't be decided, `pull` leaves `inverseLabel` out with a warning and `push` leaves it alone. On a self pair (`contacts` → `contacts`) a paired label is listed once.
 
 ### `associations diff <file>` / `--all`
 
@@ -407,6 +419,7 @@ Example output:
 contacts-companies.json vs remote (env: production)
 
   + label: Gatekeeper
+  ~ label "Primary Contact Person": inverseLabel "Contact" -> "Account with Primary Contact"
   ~ limits: {"category":"USER_DEFINED","maxToObjectIds":1} -> {"category":"USER_DEFINED","maxToObjectIds":2}
 ```
 
