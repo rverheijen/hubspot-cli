@@ -108,6 +108,8 @@ A limit targets one association type by label text: an explicit `limits.label`, 
 
 There's no `associations push --all` — push one pair's file at a time.
 
+**Limits are portable**: target the type by `limits.label` (`null` for the unlabeled association, plus `category` if ambiguous), never by `typeId`, which differs per portal. A raw `typeId` from another portal is refused when it isn't a type of that pair.
+
 **Label `name` and `inverseLabel`** (issues #24, #21). `name` (internal, never returned by the API, kept from the local file on pull) must be unique per source object across all destinations: on "Association definition named X already exists", set an explicit unique `name` such as `ACCOUNT_OWNER_COMPANY` and keep the `label` text. `inverseLabel` makes a paired label (different text per direction); push always sends both texts on an update, because a HubSpot update without `inverseLabel` resets the reverse text. Run `associations push <file> --dry-run` first.
 
 **Never remove the unlabeled association type** (`label: null`, issue #33). HubSpot attaches it to every custom-object association that has a custom label, and removing it from a record pair deletes the whole association, custom labels included. It isn't stray data, and `diff` never lists it as drift. hubspot-cli refuses `associations batch-delete-labels`/`labels-delete` on that type unless `--force` is given; don't add `--force` without the user's explicit go-ahead.

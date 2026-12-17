@@ -185,7 +185,7 @@ Standard objects (`contacts`, `companies`, ...) use the same shape with `metaTyp
 
 List each entry by plain type name (`"accounts"`, `"contacts"`), not a numeric `objectTypeId` — `push` resolves each one to this portal's own id right before the `schemas create` call (the real API rejects a custom object's plain name outright here, same as every other custom-object-by-name gap this project works around). Keeping the bundle itself name-based, not id-based, matters for portability: a custom object's `objectTypeId` is assigned per portal, so a hardcoded id in a bundle meant to deploy to multiple portals would silently reference the wrong object (or nothing at all) anywhere else.
 
-Declaring `associatedObjects` for a custom-to-custom pair does **not** produce a `HUBSPOT_DEFINED` association type the way its name might suggest — confirmed live, it produces a `USER_DEFINED` one with `label: null`. See `limits.typeId` below for how to target that kind of type once it exists, since `limits.label` has no text to resolve by for it.
+Declaring `associatedObjects` for a custom-to-custom pair does **not** produce a `HUBSPOT_DEFINED` association type the way its name might suggest — confirmed live, it produces a `USER_DEFINED` one with `label: null`. Target that kind of type with `limits.label: null` (see the associations section below).
 
 **Authoring a bundle for a brand-new custom object** (one `objects push` needs to create from scratch): only `name` and `labels` are actually required — confirmed directly against the API (an empty body is rejected with `required fields were not set: [name, labels]`; `name` alone still fails on `[labels]`). Everything else (`primaryDisplayProperty`, `requiredProperties`, `associatedObjects`, initial `properties`) is optional at creation time. For an object that already exists, none of the schema-level fields are required in the file at all — omit `labels` (or anything else) to mean "leave it alone," `objects push` only acts on what's present.
 
@@ -384,13 +384,13 @@ Config shape:
 { "from": "equipment", "to": "contacts", "cardinality": "M:1", "labels": [], "limits": { "label": "Equipment to Contact", "category": "HUBSPOT_DEFINED", "maxToObjectIds": 1 } }
 ```
 
-**`limits.typeId`** targets an association type directly by its numeric id, for the one case `limits.label` can't cover at all: a `null` label. Confirmed live, declaring `associatedObjects` at `schemas create` time for a brand-new custom object does **not** create a `HUBSPOT_DEFINED` type the way its own name suggests - it creates a `USER_DEFINED` one with `label: null`, no text to resolve by whatsoever. When present, `limits.typeId` takes priority over `limits.label`:
+**`limits.label: null`** targets the unlabeled association type of the pair, the one case label text can't name. Confirmed live, declaring `associatedObjects` at `schemas create` time for a brand-new custom object does **not** create a `HUBSPOT_DEFINED` type the way its own name suggests: it creates a `USER_DEFINED` one with `label: null`. Add `category` when a pair has more than one unlabeled type (e.g. a `HUBSPOT_DEFINED` and a `USER_DEFINED` one); push refuses an ambiguous target instead of picking one:
 
 ```json
-{ "from": "holdings", "to": "accounts", "cardinality": "M:1", "labels": [], "limits": { "typeId": 425, "category": "USER_DEFINED", "maxToObjectIds": 1 } }
+{ "from": "holdings", "to": "accounts", "cardinality": "M:1", "labels": [], "limits": { "label": null, "category": "USER_DEFINED", "maxToObjectIds": 1 } }
 ```
 
-A pulled bundle only includes `limits.typeId` when the type's label is actually `null` - not unconditionally - so hand-editing `limits.label` on an existing pulled bundle to retarget it at a different (not-yet-created) label still works as intended, rather than a stale `typeId` from the original pull silently overriding that edit.
+Limits are **portable**: `pull` always names the type by its label (`null` included) and never writes a `typeId`, because typeIds differ per portal. Confirmed live: the same accounts → products type was `140` on one portal and `488` on another, and on that second portal `140` was a different pair's label, so a copied `typeId` would have capped the wrong association. An older bundle with `limits.typeId` still works on the portal it came from, with a warning; on any other portal push refuses it when the `typeId` isn't an association type of that pair. `push` only creates or updates a limit when `maxToObjectIds` actually differs.
 
 `from`/`to` in the bundle itself can stay as plain type names either way (`"holdings"`, `"accounts"`) - resolved to numeric `objectTypeId`s internally before the raw limits API call, since that endpoint can't resolve a brand-new custom object's plain name reliably (confirmed live: failed by name minutes after creation, while `schemas get` by then already resolved the same name fine - a third cache/index with its own propagation lag, on top of the two issue #3 already tracks).
 
@@ -433,7 +433,7 @@ Every custom-object association that carries a custom label also carries a secon
 
 How hubspot-cli handles it:
 
-- `associations pull`/`diff` leave it out of `labels[]`, so it never shows up as drift. It can still be targeted by `limits.typeId` (see above), and it's what `associationSpec: { "label": null }` points at in a sync or rollup property.
+- `associations pull`/`diff` leave it out of `labels[]`, so it never shows up as drift. It can still be targeted by `limits.label: null` (see above), and it's what `associationSpec: { "label": null }` points at in a sync or rollup property.
 - The native `associations batch-delete-labels` and `associations labels-delete` commands, which hubspot-cli otherwise passes straight through, are checked first: if a `labelId`/`--label-id` is the unlabeled type of that pair, the command is refused with an explanation. To remove only a custom label, use that label's typeId; to remove an association completely, use `batch-delete`. `--force` skips the check.
 
 ---
