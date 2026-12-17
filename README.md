@@ -238,6 +238,8 @@ For every other changed field, `objects push` checks the remote property's `modi
 
 `dataSensitivity` and `hasUniqueValue` are always reported, never applied, even when `readOnlyDefinition` is `false` — confirmed unchangeable post-creation regardless. `dataSensitivity` is **create-time-only**, matching HubSpot's own docs ("Ensure the dataSensitivity field is set to indicate sensitivity during the property creation process") — HubSpot rejects any attempt to change it on an existing property outright, even archiving and recreating one under the same name. `hasUniqueValue` is worse: a raw `PATCH` returns `200 OK` but silently leaves the value unchanged, confirmed live on a property that already had data, no error at all. Changing either on an existing property for real means archiving it and creating a differently-named replacement, a real migration, not something this update path attempts.
 
+**Products don't support `hasUniqueValue: true` at all** (confirmed live, issue #35): HubSpot rejects it on every Products property, brand-new names included. `objects push` refuses such a property before calling the API and reports it as a failure; set it to `false` or leave it out.
+
 (Earlier versions of this README claimed `schemas get` never returns `dataSensitivity`, excluding it entirely from `diff`/`push`'s drift reporting to avoid permanent false noise. Re-confirmed live, 2026-10-24: that's no longer true, every property on both a production and a sandbox portal now includes a real `dataSensitivity` value. Drift on it is tracked normally again.)
 
 ### Sync, rollup and calculation properties (beta API)
