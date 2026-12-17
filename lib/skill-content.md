@@ -71,6 +71,15 @@ Sparse mode filters out ~30 HubSpot-managed boilerplate properties every object 
 
 **Subscription-type opt-out properties** (`hs_email_optout_<id>` on `contacts`, `--full`/`--both` only) are represented portably as `hs_email_optout:<Subscription Type Name>` instead of the portal-specific numeric id, resolved live against the portal's real Email Subscription Types. These properties are read-only even for `label` — this is read/diff visibility, not something you can successfully push a change through.
 
+### Sync, rollup and calculation properties
+
+Properties with `syncConfig`, `rollupConfig` or `calculationFormula` are pulled, diffed and pushed through HubSpot's **2027-03-beta** schemas API (beta, may change; issue #37). The stable v3 API can't read their config and rejects any v3 update on a sync property.
+
+- Bundle form is portable: `associatedRecordType` is a custom object's name (`accounts`) or a standard id (`0-1`); `associationSpec` is `{ "label": "Owner", "category": "USER_DEFINED" }`, `label: null` for the unlabeled association. Never write a raw `typeId`: it differs per portal.
+- The association direction is implied (from the associated record to this object), so only the label needs choosing.
+- An existing plain property can't be converted in place: push reports it and stops; archiving and recreating it (losing its values) is a manual decision for the user.
+- Always run `hubspot-cli objects push <file> --dry-run` first; it prints each beta request body and sends nothing.
+
 ## Associations: custom labels + limits
 
 `hubspot/associations/<from>-<to>.json` holds one object-pair's custom (`USER_DEFINED`) association labels and its cardinality limit.

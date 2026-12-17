@@ -30,7 +30,8 @@ const ADDED_COMMANDS = [
   'objects pull <type> / --all   Save an object\'s schema + property groups + properties to hubspot/objects/',
   'objects pull --both           Alongside --all or <type>: also write a full-reference <type>.full.json',
   'objects diff <file> / --all   Compare a local object bundle against remote',
-  'objects push <file> / --all   Create/update an object\'s schema, property groups, and properties',
+  'objects push <file> / --all [--dry-run]   Create/update an object\'s schema, property groups, and properties (--dry-run: print what would change, send nothing)',
+  '                              Sync/rollup/calculation properties (syncConfig/rollupConfig/calculationFormula) go through HubSpot\'s 2027-03-beta schemas API',
   'associations pull --from <type> --to <type> / --all   Save custom labels + limits to hubspot/associations/',
   'associations diff <file> / --all   Compare a local association bundle against remote',
   'associations push <file>   Create missing labels and apply limits for one from->to pair',
@@ -148,17 +149,18 @@ if (args[0] === 'objects' && args[1] === 'diff') {
 
 // objects push <file> / --all
 if (args[0] === 'objects' && args[1] === 'push') {
-  const file = args[2] && !args[2].startsWith('--') ? args[2] : null;
+  const file = args.slice(2).find((a) => !a.startsWith('--')) ?? null;
+  const dryRun = args.includes('--dry-run');
 
   if (!file && !all) {
-    console.error('Usage: hubspot-cli objects push <file>');
-    console.error('       hubspot-cli objects push --all');
+    console.error('Usage: hubspot-cli objects push <file> [--dry-run]');
+    console.error('       hubspot-cli objects push --all [--dry-run]');
     process.exit(1);
   }
 
   async function pushOne(filePath) {
     try {
-      const { objectTypeId, messages } = await pushObject(filePath, { env, envName: currentEnvName, force });
+      const { objectTypeId, messages } = await pushObject(filePath, { env, envName: currentEnvName, force, dryRun });
       console.log(`${filePath} -> ${objectTypeId}`);
       for (const m of messages) console.log(`  ${m}`);
       return true;

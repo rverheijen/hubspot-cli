@@ -49,7 +49,7 @@ This installs a standalone `hubspot-cli` skill (`lib/skill-content.md`) that sit
 | Command | Description |
 |---|---|
 | `objects pull <type>` / `--all` | Save an object type's schema + property groups + properties as one bundle to `hubspot/objects/<type>.json`. `--all` covers every discoverable type (via `objects types`) |
-| `objects push <file>` | Create the schema if custom and missing, then create/update groups and properties. Standard objects: schema fields are never touched, only groups/properties |
+| `objects push <file>` / `--all` `[--dry-run]` | Create the schema if custom and missing, then create/update groups and properties. Standard objects: schema fields are never touched, only groups/properties. Sync/rollup/calculation properties go through HubSpot's 2027-03-beta API. `--dry-run` prints what would change and sends nothing |
 | `objects diff <file>` / `--all` | Compare local bundle against remote |
 | `associations pull [--from <type> --to <type>]` / `--all` | Save custom labels + limits to `hubspot/associations/<from>-<to>.json` |
 | `associations push <file>` | Create/update labels and limits |
@@ -223,7 +223,10 @@ hubspot-cli objects pull --all --both --env sandbox
 hubspot-cli objects push hubspot/objects/equipment.json
 hubspot-cli objects push hubspot/objects/equipment.json --env production
 hubspot-cli objects push hubspot/objects/contacts.json   # standard: only groups/properties are applied
+hubspot-cli objects push hubspot/objects/equipment.json --dry-run   # print what would change, send nothing
 ```
+
+`--dry-run` reads the portal as usual but makes no changes and doesn't update the deployment manifest: each create/update it would make is printed with a `(dry-run)` prefix (for sync/rollup/calculation properties including the exact request body). For a custom object that doesn't exist yet it only reports that the schema would be created, since there's nothing to compare against.
 
 Creates the schema (custom types only) if it doesn't exist yet, with only the primary display property's own definition in that call — not every property in the bundle. Confirmed live: every property bundled into the initial `schemas create` call gets an automatic, immediate `OBJECT_REQUIREMENT` lock, blocking any later archive/delete attempt (a fresh, random lock id each time the object is recreated, not specific to a property type or a deliberately-configured rule). A property added individually via its own `properties batch-create` call doesn't get this lock, so every other property in the bundle is created that way instead, right after schema creation, via the same per-property path described below. Otherwise (the schema already exists) reconciles, in order: property groups (create missing; update label/order changes — no deletion yet) → properties (create missing via `properties batch-create`; update changed `label`/`groupName` via the official `hubspot properties update` subcommand, the only two fields it supports) → schema metadata drift is *reported*, not applied (see "Push safety" above).
 
@@ -234,6 +237,45 @@ For every other changed field, `objects push` checks the remote property's `modi
 `dataSensitivity` and `hasUniqueValue` are always reported, never applied, even when `readOnlyDefinition` is `false` — confirmed unchangeable post-creation regardless. `dataSensitivity` is **create-time-only**, matching HubSpot's own docs ("Ensure the dataSensitivity field is set to indicate sensitivity during the property creation process") — HubSpot rejects any attempt to change it on an existing property outright, even archiving and recreating one under the same name. `hasUniqueValue` is worse: a raw `PATCH` returns `200 OK` but silently leaves the value unchanged, confirmed live on a property that already had data, no error at all. Changing either on an existing property for real means archiving it and creating a differently-named replacement, a real migration, not something this update path attempts.
 
 (Earlier versions of this README claimed `schemas get` never returns `dataSensitivity`, excluding it entirely from `diff`/`push`'s drift reporting to avoid permanent false noise. Re-confirmed live, 2026-10-24: that's no longer true, every property on both a production and a sandbox portal now includes a real `dataSensitivity` value. Drift on it is tracked normally again.)
+
+### Sync, rollup and calculation properties (beta API)
+
+A **sync property** copies a value from an associated record (e.g. a Product's `name` onto an Account), a **rollup** aggregates over associated records (e.g. count the Contacts linked with the `Owner` label), and a **calculation** is a formula over the record's own properties. Their configuration can't be read or written through the stable v3 Properties API: a v3 read only shows `calculated: true`, and a v3 `PATCH` on a sync property is rejected even for a plain `description` change (`"SYNC_MIN_BY is an invalid rollup operator"`, confirmed live). [Issue #37](https://github.com/rverheijen/hubspot-cli/issues/37).
+
+`objects pull`/`diff`/`push` handle them through HubSpot's **2027-03-beta Properties schemas API** (`/crm/schemas/2027-03-beta/objects/{objectTypeId}/properties`, [docs](https://developers.hubspot.com/docs/api-reference/2027-03-beta/crm/schemas/properties/guide)). HubSpot marks it as beta and "subject to change"; all calls to it live in `lib/calculated.js`.
+
+- **pull** adds `syncConfig`, `rollupConfig` or `calculationFormula` to each such property (one list call per object). A v3 `calculationFormula` is replaced by the beta one, which uses a different syntax (`if(...)`, `is_known`).
+- **diff** compares these configs like any other property field.
+- **push** sends every property that has one of these fields through the beta API instead of the v3 path: `POST` for a new property, `PATCH` with only the changed fields (`label`, `groupName`, `description`, `options`, the config) for an existing one. Other fields aren't sent on this path and are reported if they're set or differ.
+- An existing **plain** property can't be turned into a sync/rollup/calculation property in place. Push reports it as a failure and does nothing; archive the property in HubSpot (its values are lost) and push again to recreate it.
+
+**Portable form.** The raw config points at objects and associations by id, and custom ids differ per portal (the same products→accounts association was typeId 141 on one portal and 489 on another, confirmed live). The bundle stores names instead, resolved per portal on push:
+
+```json
+{
+  "name": "num_associated_account_owner_contacts",
+  "label": "Number of Associated Account Owner Contacts",
+  "type": "number",
+  "fieldType": "calculation_rollup",
+  "groupName": "accounts_information",
+  "rollupConfig": {
+    "associatedRecordType": "0-1",
+    "associatedRecordProperty": "hs_object_id",
+    "rollupType": "COUNT",
+    "associationSpec": { "label": "Owner", "category": "USER_DEFINED" }
+  }
+}
+```
+
+- `associatedRecordType`: a custom object by its name (`accounts`), a standard object by its id (`0-1`, `0-7`), which is the same on every portal.
+- `associationSpec.label`: the association label, `null` for the unlabeled (default) association. `category` is optional and only needed when two associations match the same label. The direction is implied: HubSpot's `typeId` here always describes the association **from the associated record to this object** (the Owner rollup above uses contacts→accounts, not accounts→contacts, confirmed live), so there's no direction to get wrong.
+- A raw `"associationSpec": { "typeId": 330, "category": "USER_DEFINED" }` still works, with a warning that it only fits the portal it came from. `diff` shows it as different from the pulled (portable) form even when it points at the same association.
+
+```bash
+hubspot-cli objects push hubspot/objects/accounts.json --dry-run   # prints each beta POST/PATCH body, sends nothing
+```
+
+Not covered yet: `syncPreference: SYNC_VALUE` hasn't been tried live (`FIRST_CREATED`/`MOST_RECENTLY_CREATED` have), and `calculationFormula` goes through the same code path but hasn't been pushed against a live portal.
 
 ### `objects diff <file>` / `--all`
 
