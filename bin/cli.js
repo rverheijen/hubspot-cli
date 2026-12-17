@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import os from 'os';
-import { runHubspot } from '../lib/run.js';
+import { runHubspot, tryRunHubspotJson } from '../lib/run.js';
 import { parseGlobalFlags, loadEnvFile, buildEnv, deriveEnvName } from '../lib/env.js';
 import { verifyPortal } from '../lib/portal.js';
 import { pullObject, pullAllObjects, fetchObjectBundle, readObjectBundle, listLocalObjectFiles, objectFullBundlePath } from '../lib/objects.js';
@@ -90,6 +90,67 @@ function requireFiles(files, kind, dir, defaultDir) {
 // Every command below talks to a portal, including the pass-through to the
 // hubspot binary, so check the token's portal once before any of them run.
 await verifyPortal(env, currentEnvName, { ignoreMismatch: ignorePortalMismatch });
+
+// Guard against removing HubSpot's mandatory unlabeled association type
+// (issue #33). Every custom-object association that carries a custom label
+// also carries an unlabeled USER_DEFINED type, added by HubSpot and not
+// optional. Confirmed live: removing just that type from a record pair
+// (batch-delete-labels) deletes the entire association, custom labels
+// included. These two native commands are checked before they're passed
+// through; --force skips the check.
+if (args[0] === 'associations' && (args[1] === 'batch-delete-labels' || args[1] === 'labels-delete') && !force) {
+  const opt = (name) => {
+    const i = args.indexOf(name);
+    if (i !== -1) return args[i + 1];
+    const eq = args.find((a) => a.startsWith(`${name}=`));
+    return eq ? eq.slice(name.length + 1) : null;
+  };
+  const isBatch = args[1] === 'batch-delete-labels';
+  const from = opt(isBatch ? '--from-type' : '--from');
+  const to = opt(isBatch ? '--to-type' : '--to');
+
+  let input = null;
+  let labelIds = [];
+  if (isBatch) {
+    if (!process.stdin.isTTY) input = fs.readFileSync(0);
+    for (const line of (input ? input.toString('utf8') : '').split('\n')) {
+      try {
+        const row = JSON.parse(line);
+        if (row?.labelId != null) labelIds.push(Number(row.labelId));
+      } catch { /* not JSON: left for the hubspot binary to reject */ }
+    }
+  } else if (opt('--label-id') != null) {
+    labelIds = [Number(opt('--label-id'))];
+  }
+
+  if (from && to && labelIds.length > 0) {
+    const listed = tryRunHubspotJson(['associations', 'labels-list', '--from', from, '--to', to], { env });
+    if (listed.ok) {
+      const types = listed.data;
+      const unlabeled = new Set(types.filter((t) => t.label == null).map((t) => t.typeId));
+      const hasCustomLabel = types.some((t) => t.category === 'USER_DEFINED' && t.label != null);
+      const hits = [...new Set(labelIds.filter((id) => unlabeled.has(id)))];
+      if (hits.length > 0 && (hasCustomLabel || !isBatch)) {
+        console.error(
+          `Refusing: typeId ${hits.join(', ')} is the unlabeled association type for ${from} -> ${to}` +
+          (hasCustomLabel ? ', which HubSpot keeps under every custom label on this pair' : '') + '.\n' +
+          (isBatch
+            ? 'Removing it from a record pair deletes the whole association between those records, custom labels included (issue #33).\n' +
+              'To remove only a custom label, use that label\'s typeId. To remove the association completely, use batch-delete.\n'
+            : 'It is HubSpot\'s mandatory default type, not a custom label; what deleting it does to existing associations has not been tested (issue #33).\n') +
+          'Add --force to run it anyway.',
+        );
+        process.exit(1);
+      }
+    }
+  }
+
+  // Already read stdin above, so hand it to the hubspot binary explicitly.
+  const passthrough = input
+    ? runHubspot(args, { env, input, stdio: ['pipe', 'inherit', 'inherit'] })
+    : runHubspot(args, { env, stdio: 'inherit' });
+  process.exit(passthrough.status ?? 1);
+}
 
 // objects pull <type> / --all
 if (args[0] === 'objects' && args[1] === 'pull') {

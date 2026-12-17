@@ -108,6 +108,8 @@ A limit targets one association type by label text: an explicit `limits.label`, 
 
 There's no `associations push --all` — push one pair's file at a time.
 
+**Never remove the unlabeled association type** (`label: null`, issue #33). HubSpot attaches it to every custom-object association that has a custom label, and removing it from a record pair deletes the whole association, custom labels included. It isn't stray data, and `diff` never lists it as drift. hubspot-cli refuses `associations batch-delete-labels`/`labels-delete` on that type unless `--force` is given; don't add `--force` without the user's explicit go-ahead.
+
 ## Property validation rules
 
 Not covered by the official `hubspot` CLI at all, and invisible on the standard property-read endpoints — validation rules live under a separate API (`/crm/property-validations/...`), wrapped here directly:

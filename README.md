@@ -410,6 +410,18 @@ contacts-companies.json vs remote (env: production)
   ~ limits: {"category":"USER_DEFINED","maxToObjectIds":1} -> {"category":"USER_DEFINED","maxToObjectIds":2}
 ```
 
+### The unlabeled association type: never remove it
+
+Every custom-object association that carries a custom label also carries a second, **unlabeled** type (`category: USER_DEFINED`, `label: null`) on every record pair. HubSpot adds it itself, it can't be opted out of, and it isn't leftover data ([issue #33](https://github.com/rverheijen/hubspot-cli/issues/33), confirmed live on sandbox and production):
+
+- Creating an association with only a custom label still gets the unlabeled type attached.
+- Removing only the unlabeled type from a record pair (`POST /crm/v4/associations/{from}/{to}/batch/labels/archive`, which is what `hubspot associations batch-delete-labels` calls) deletes the **entire** association, custom labels included.
+
+How hubspot-cli handles it:
+
+- `associations pull`/`diff` leave it out of `labels[]`, so it never shows up as drift. It can still be targeted by `limits.typeId` (see above), and it's what `associationSpec: { "label": null }` points at in a sync or rollup property.
+- The native `associations batch-delete-labels` and `associations labels-delete` commands, which hubspot-cli otherwise passes straight through, are checked first: if a `labelId`/`--label-id` is the unlabeled type of that pair, the command is refused with an explanation. To remove only a custom label, use that label's typeId; to remove an association completely, use `batch-delete`. `--force` skips the check.
+
 ---
 
 ## Property validation commands
