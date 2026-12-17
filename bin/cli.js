@@ -79,6 +79,14 @@ if (args[0] === 'skill' && args[1] === 'install') {
   process.exit(0);
 }
 
+// --all over a folder with no bundle files used to print nothing and exit 0,
+// indistinguishable from "everything in sync" (issue #20). Now it's an error.
+function requireFiles(files, kind, dir, defaultDir) {
+  if (files.length > 0) return files;
+  console.error(`No ${kind} bundle files found under ${dir ?? defaultDir} (searched all subfolders). Use --dir to point at the right folder.`);
+  process.exit(1);
+}
+
 // Every command below talks to a portal, including the pass-through to the
 // hubspot binary, so check the token's portal once before any of them run.
 await verifyPortal(env, currentEnvName, { ignoreMismatch: ignorePortalMismatch });
@@ -131,6 +139,7 @@ if (args[0] === 'objects' && args[1] === 'diff') {
 
   async function diffOne(filePath) {
     const local = readObjectBundle(filePath);
+    if (!local.name) throw new Error('bundle has no "name" field');
     const remote = await fetchObjectBundle(local.name, { full: local.full, env });
     const diff = diffObjectBundles(local, remote);
     const differs = hasDifferences(diff);
@@ -139,10 +148,18 @@ if (args[0] === 'objects' && args[1] === 'diff') {
     return differs;
   }
 
-  const files = all ? listLocalObjectFiles(dir) : [file];
+  const files = all ? requireFiles(listLocalObjectFiles(dir), 'object', dir, 'hubspot/objects') : [file];
+  // One unreadable or unresolvable bundle no longer stops the whole --all
+  // run; it's reported and counts as a difference (exit 1).
   let anyDiffer = false;
   for (const f of files) {
-    if (await diffOne(f)) anyDiffer = true;
+    try {
+      if (await diffOne(f)) anyDiffer = true;
+    } catch (err) {
+      anyDiffer = true;
+      console.error(`${f}: ${err.message}`);
+      console.log();
+    }
   }
   process.exit(anyDiffer ? 1 : 0);
 }
@@ -175,7 +192,7 @@ if (args[0] === 'objects' && args[1] === 'push') {
     }
   }
 
-  const files = all ? listLocalObjectFiles(dir) : [file];
+  const files = all ? requireFiles(listLocalObjectFiles(dir), 'object', dir, 'hubspot/objects') : [file];
   let anyFailed = false;
   for (const f of files) {
     if (!(await pushOne(f))) anyFailed = true;
@@ -193,7 +210,7 @@ if (args[0] === 'associations' && args[1] === 'pull') {
   }
 
   if (all) {
-    const files = listLocalAssociationFiles(dir);
+    const files = requireFiles(listLocalAssociationFiles(dir), 'association', dir, 'hubspot/associations');
     let anyFailed = false;
     for (const f of files) {
       const existing = readAssociationBundle(f);
@@ -242,7 +259,7 @@ if (args[0] === 'associations' && args[1] === 'diff') {
     return differs;
   }
 
-  const files = all ? listLocalAssociationFiles(dir) : [file];
+  const files = all ? requireFiles(listLocalAssociationFiles(dir), 'association', dir, 'hubspot/associations') : [file];
   let anyAssociationDiffers = false;
   for (const f of files) {
     try {

@@ -115,7 +115,7 @@ In CI, set `HUBSPOT_ACCESS_TOKEN` directly as a secret, and `HUBSPOT_PORTAL_ID` 
 | `--env-path <path>` | Load a specific `.env` file |
 | `--dir <path>` | Override the default source/target directory |
 | `--ignore-portal-mismatch` | Continue when the token belongs to another portal than `HUBSPOT_PORTAL_ID` (still prints the warning, never asks) |
-| `--all` | Operate on all items of that resource type |
+| `--all` | Operate on all items of that resource type. For `diff`/`push` (and `associations pull`), every bundle file under the resource folder **including subfolders** (e.g. `hubspot/objects/customers/contacts.json`); an empty folder is an error, not a silent success. One file that can't be read or resolved is reported and the rest still run (exit `1`) |
 | `--full` | On `objects pull`, include HubSpot-defined properties too (default: custom-only) |
 | `--both` | On `objects pull`, write both the tailored sparse bundle and a `<type>.full.json` full reference in one run |
 
@@ -210,6 +210,8 @@ hubspot-cli objects pull equipment --env sandbox
 ### `objects pull --all`
 
 Discovers every object type via `objects types`, fetches each with `schemas get --type <name>` plus its property groups, and writes one bundle per type.
+
+Bundles can be organised in subfolders (`hubspot/objects/customers/contacts.json`, `hubspot/objects/portfolios/accounts.json`, ...). A pull, with or without `--all`, updates an existing `<type>.json` wherever it already lives under `hubspot/objects/` (the `--both` reference file goes next to it); only a type with no file yet gets a new one at the top level. The same applies to `associations pull` and `<from>-<to>.json`. Before issue #20, `--all` only looked at the top level, so on a nested layout `diff --all` found nothing and exited `0`.
 
 ```bash
 hubspot-cli objects pull --all
